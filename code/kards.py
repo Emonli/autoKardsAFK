@@ -137,7 +137,7 @@ def drag_available_kards_from_hand():
                                 x_offset += 150
                             else:
                                 x_offset -= 180
-                            time.sleep(1)
+                            time.sleep(1.5)
                             found = True
                             break
                 if found:
@@ -172,7 +172,7 @@ def drag_supportline_unit_to_frontline():
                 key=lambda p: p[0]
             )
             traversal_drag(infantry_sorted, target_x, target_y)
-            time.sleep(0.5)
+            time.sleep(1.5)
 
     move_to_setting(setting_image_path)
     time.sleep(1)
