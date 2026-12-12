@@ -1,1 +1,1 @@
-python ./code/kards.py
+python ./code/main.py
