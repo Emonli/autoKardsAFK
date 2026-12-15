@@ -24,15 +24,15 @@ import config
 import vision
 import window
 from osd import (OSDOverlay, PALETTE, enable_dpi_awareness, esc_pressed,
-                 osd_capture_begin, osd_capture_end)
+                 mouse_buttons, osd_capture_begin, osd_capture_end)
 
 enable_dpi_awareness()
 
 # ================================================================ 显示开关
 # 直接改这里的 True/False，然后重新运行本文件（不需要命令行参数）。
 SHOW_UNITS = True          # 场上单位：兵种框 + 锚点/偏移/采样线/抓取点/Avail.
-SHOW_HAND = True           # 手牌：K 标记 + 取色判定线
-SHOW_LEGEND = False         # 左上角参数卡（当前所有 offset 的值）
+SHOW_HAND = False          # 手牌：K 标记 + 取色判定线
+SHOW_LEGEND = True         # 左上角参数卡（当前所有 offset 的值）
 SHOW_SCORE_PANEL = False    # 一个单位都没匹配到时，显示各模板的最高分
 SHOW_TEMPLATES = False     # 额外画出所有模板命中框（很吵，排查素材时才开）
 
@@ -40,6 +40,17 @@ SHOW_TEMPLATES = False     # 额外画出所有模板命中框（很吵，排查
 SHOW_MARKERS = True        # anchor / offset / grab 三个小方点
 SHOW_PROBE_LINE = True     # 10x1 取色线
 SHOW_LINE_HITS = True      # 在采样线右侧标注 w10 hitsN
+
+# ================================================================ 光标与量距工具
+SHOW_CURSOR_INFO = True    # 显示鼠标位置与该处像素颜色（窗口相对坐标）
+SHOW_CURSOR_MARK = True    # 在鼠标位置画一个准星
+
+# 量距工具：左键第一次设锚点，之后每次左键加一个参考点，右键清空。
+# 注意：叠加层是鼠标穿透的，点击同时也会传给下面的游戏窗口。
+ENABLE_ANCHOR_TOOL = True
+ANCHOR_COLOR = "#ffcc00"           # 锚点
+REF_COLOR = "#00ffff"              # 参考点
+MEASURE_COLOR = "#ff66cc"          # 锚点到参考点的连线
 
 # ================================================================ 窗口裁剪
 # True  = 只截游戏窗口的客户区，识别和绘制都以窗口左上角为原点（更快、误匹配更少）
@@ -70,6 +81,7 @@ TEMPLATES = [
     ("HQ", config.HQ_image_path, config.HQ_THRESHOLD, True, config.HQ_MIN_DIST),
     ("guard", config.guard_image_path, config.GUARD_THRESHOLD, True, config.GUARD_MIN_DIST),
     ("be_guard", config.be_guard_image_path, config.BE_GUARD_THRESHOLD, True, config.BE_GUARD_MIN_DIST),
+    ("be_guard_2", config.be_guard2_image_path, config.BE_GUARD_THRESHOLD, True, config.BE_GUARD_MIN_DIST),
     ("veteran", config.veteran_image_path, config.VETERAN_THRESHOLD, True, config.VETERAN_MIN_DIST),
 ]
 # 兵种模板（场上单位）与 K 字形（手牌）由 config 统一给出，这里不重复抄
@@ -183,6 +195,119 @@ def draw_window_box(overlay):
     return LAST_REGION
 
 
+# ---------------------------------------------------------------- 光标取色
+def cursor_sample(frame, x, y):
+    """返回鼠标处的 BGR 与 HSV；越界返回 None。"""
+    if not in_frame(frame, x, y):
+        return None
+    bgr = frame[y, x]
+    hsv = cv2.cvtColor(np.uint8([[bgr]]), cv2.COLOR_BGR2HSV)[0][0]
+    return (tuple(int(v) for v in bgr), tuple(int(v) for v in hsv))
+
+
+def draw_cursor(overlay, frame):
+    """显示鼠标位置、该处 BGR/HSV，并在鼠标处画准星。"""
+    if not SHOW_CURSOR_INFO and not SHOW_CURSOR_MARK:
+        return None
+    mx, my = local_mouse(frame)
+    sample = cursor_sample(frame, mx, my)
+    if SHOW_CURSOR_MARK and in_frame(frame, mx, my):
+        overlay.mark_point(mx, my, color="#ffffff")
+    return sample
+
+
+def hud_cursor(mx, my, sample):
+    if sample is None:
+        return f"cursor ({mx},{my})  outside window"
+    bgr, hsv = sample
+    return (f"cursor ({mx},{my})  "
+            f"BGR{bgr}  HSV{hsv}")
+
+
+# ---------------------------------------------------------------- 量距工具
+class AnchorTool:
+    """左键设锚点/加参考点，右键清空。
+
+    按键用 GetAsyncKeyState 在渲染循环里轮询（每帧约 0.5~0.7 秒）。
+    因此**快速点击可能被漏掉** —— 请按住 0.5 秒以上再松开。
+    这是刻意的取舍：改成后台高频采集会把事件排队，反而要等下一轮
+    识别结束才响应，感觉更"卡"。
+
+    叠加层是鼠标穿透的，点击同时会传给游戏窗口，调试时注意别点在会
+    触发游戏动作的位置。
+    """
+
+    def __init__(self):
+        self.anchor = None          # (x, y) 窗口相对坐标
+        self.references = []        # [(x, y), ...]
+        self._left_down = False
+        self._right_down = False
+
+    def update(self, frame):
+        """轮询一次按键，处理边沿触发。返回 True 表示状态有变化。"""
+        if not ENABLE_ANCHOR_TOOL:
+            return False
+        left, right = mouse_buttons()
+        changed = False
+
+        if right and not self._right_down:
+            if self.anchor is not None or self.references:
+                print("[anchor] cleared")
+            self.anchor = None
+            self.references.clear()
+            changed = True
+        self._right_down = right
+
+        if left and not self._left_down:
+            mx, my = local_mouse(frame)
+            if in_frame(frame, mx, my):
+                if self.anchor is None:
+                    self.anchor = (mx, my)
+                    print(f"[anchor] set anchor at ({mx},{my})")
+                else:
+                    self.references.append((mx, my))
+                    dx = mx - self.anchor[0]
+                    dy = my - self.anchor[1]
+                    print(f"[anchor] reference ({mx},{my})  "
+                          f"offset from anchor ({dx:+d},{dy:+d})")
+                changed = True
+        self._left_down = left
+        return changed
+
+    def clear(self):
+        self.anchor = None
+        self.references.clear()
+
+    def draw(self, overlay):
+        """画锚点、参考点、连线与相对偏移标签。"""
+        if not ENABLE_ANCHOR_TOOL or self.anchor is None:
+            return
+        ax, ay = self.anchor
+        # 先画连线，再画点 —— 否则线段会盖住锚点中心，看不出锚点在哪。
+        for rx, ry in self.references:
+            overlay.draw_line(ax, ay, rx, ry, color=MEASURE_COLOR, width=1)
+        overlay.marker(ax, ay, "ANCHOR", color=ANCHOR_COLOR, size=4)
+        for index, (rx, ry) in enumerate(self.references, 1):
+            dx, dy = rx - ax, ry - ay
+            overlay.marker(rx, ry, f"#{index} ({dx:+d},{dy:+d})",
+                           color=REF_COLOR, size=3)
+
+    def hud_text(self):
+        if not ENABLE_ANCHOR_TOOL:
+            return "anchor tool: off"
+        if self.anchor is None:
+            return "left click = set anchor    right click = clear"
+        lines = [f"anchor {self.anchor}   refs {len(self.references)}"]
+        for index, (rx, ry) in enumerate(self.references, 1):
+            lines.append(f"  #{index} ({rx},{ry})  "
+                         f"offset ({rx - self.anchor[0]:+d},"
+                         f"{ry - self.anchor[1]:+d})")
+        return "\n".join(lines)
+
+
+ANCHOR_TOOL = AnchorTool()
+
+
 def build_template_table():
     """预加载模板，避免每帧重复读盘。"""
     table = []
@@ -240,18 +365,12 @@ def draw_templates(overlay, results):
     return matched
 
 
-def hud_templates(matched, total, frame_time, started, screenshot, mouse):
-    lines = [
+def hud_templates(matched, total, frame_time, started):
+    return "\n".join([
         f"osd_tester  templates    ESC to quit    {frame_time:.2f}s/frame",
         f"hits {matched}/{total}    running {time.time() - started:.0f}s",
-        f"cursor=({mouse[0]}, {mouse[1]}) in-window",
         f"region={LAST_REGION}",
-    ]
-    mx, my = mouse
-    if in_frame(screenshot, mx, my):
-        b, g, r = screenshot[my, mx]
-        lines.append(f"pixel BGR=({int(b)}, {int(g)}, {int(r)})")
-    return "\n".join(lines)
+    ])
 
 
 def run_templates(overlay, interval, max_seconds):
@@ -274,11 +393,14 @@ def run_templates(overlay, interval, max_seconds):
             draw_window_box(overlay)
             matched = draw_templates(overlay, results)
             mouse = local_mouse(screenshot)
+            sample = cursor_sample(screenshot, mouse[0], mouse[1])
             overlay.draw_hud(hud_templates(matched, len(templates),
-                                           time.time() - frame_started, started,
-                                           screenshot, mouse))
+                                           time.time() - frame_started, started)
+                             + "\n" + hud_cursor(mouse[0], mouse[1], sample))
+            ANCHOR_TOOL.update(screenshot)
+            ANCHOR_TOOL.draw(overlay)
             if in_frame(screenshot, mouse[0], mouse[1]):
-                overlay.mark_point(mouse[0], mouse[1])
+                overlay.mark_point(mouse[0], mouse[1], color="#ffffff")
             overlay.refresh()
             time.sleep(max(0.0, interval - (time.time() - frame_started)))
     finally:
@@ -390,7 +512,15 @@ def run_actionable(overlay, interval, max_seconds):
         units = vision.find_actionable_units(screenshot)
         available = draw_actionable(overlay, units)
         draw_window_box(overlay)
-        overlay.draw_hud(hud_actionable(units, available, time.time() - frame_started))
+        mx, my = local_mouse(screenshot)
+        sample = draw_cursor(overlay, screenshot)
+        ANCHOR_TOOL.update(screenshot)
+        ANCHOR_TOOL.draw(overlay)
+        overlay.draw_hud("\n".join([
+            hud_actionable(units, available, time.time() - frame_started),
+            hud_cursor(mx, my, sample),
+            ANCHOR_TOOL.hud_text(),
+        ]))
         draw_config_legend(overlay)
         if not units:
             draw_score_panel(overlay, screenshot)
@@ -430,11 +560,17 @@ def run_view(overlay, interval, max_seconds):
             draw_all_templates(overlay, screenshot)
 
         frame_time = time.time() - frame_started
+        mx, my = local_mouse(screenshot)
+        sample = draw_cursor(overlay, screenshot)
+        ANCHOR_TOOL.update(screenshot)
+        ANCHOR_TOOL.draw(overlay)
         overlay.draw_hud("\n".join([
             f"osd_tester    ESC to quit    {frame_time:.2f}s/frame",
             f"units {len(units)} (available {available})   K marks {len(marks)}",
             f"K playable {len(cards)}",
             f"region={LAST_REGION}",
+            hud_cursor(mx, my, sample),
+            ANCHOR_TOOL.hud_text(),
         ]))
         if SHOW_LEGEND:
             draw_config_legend(overlay)
@@ -511,7 +647,13 @@ def run_hand(overlay, interval, max_seconds):
         cards = vision.find_playable_hand_cards(screenshot)
         n_marks, n_cards = draw_hand(overlay, marks, cards)
         draw_window_box(overlay)
-        overlay.draw_hud(hud_hand(n_marks, n_cards, time.time() - frame_started))
+        mx, my = local_mouse(screenshot)
+        sample = draw_cursor(overlay, screenshot)
+        ANCHOR_TOOL.update(screenshot)
+        ANCHOR_TOOL.draw(overlay)
+        overlay.draw_hud(hud_hand(n_marks, n_cards, time.time() - frame_started)
+                         + "\n" + hud_cursor(mx, my, sample)
+                         + "\n" + ANCHOR_TOOL.hud_text())
         overlay.refresh()
         time.sleep(max(0.0, interval - (time.time() - frame_started)))
 

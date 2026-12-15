@@ -236,7 +236,7 @@ def advance_units_to_frontline():
                 setting[1] + config.SUPPORT_LINE_Y_MAX_OFFSET)
         target = (setting[0] + config.FRONTLINE_X_OFFSET,
                   setting[1] + config.FRONTLINE_Y_OFFSET)
-        units = vision.find_movable_units(shot, y_band=band)
+        units = vision.available_units_filter(shot, y_band=band, ignore_type=config.IGNORE_TYPE_ADVANCE_FRONTLINE)
         for unit in units:
             unit["drop"] = target
         return units
@@ -400,10 +400,10 @@ def main():
 
     if random.choice([True, False]):
         print("[main] plan: surrender this game")
-        countdown_time = 60 * 9
+        countdown_time = 60 * 15
     else:
         print("[main] plan: play the full game")
-        countdown_time = 900
+        countdown_time = 6000
     start_time = time.time()
 
     while time.time() - start_time < countdown_time:

@@ -33,6 +33,7 @@ chat_image_path = os.path.join(ICON_DIR, "chat.png")
 HQ_image_path = os.path.join(ICON_DIR, "HQ.png")
 guard_image_path = os.path.join(ICON_DIR, "guard.png")
 be_guard_image_path = os.path.join(ICON_DIR, "be_guard.png")
+be_guard2_image_path = os.path.join(ICON_DIR, "be_guard_2.png")
 veteran_image_path = os.path.join(ICON_DIR, "veteran.png")
 
 # ---------------------------------------------------------------- 兵种（单位）模板
@@ -51,7 +52,7 @@ UNIT_TYPES = [
     ("bomber", bomber_image_path, 0.90),
     ("fighter", fighter_image_path, 0.90),
     ("infantry", infantry_image_path, 0.90),
-    ("tank", tank_image_path, 0.90),
+    ("tank", tank_image_path, 0.88),
 ]
 UNIT_MIN_DIST = 30          # 跨兵种合并去重距离（同一张卡只能算一个单位）
 UNIT_SAME_TYPE_MIN_DIST = 12  # 同兵种内部去重（同一图标的多峰）
@@ -59,12 +60,20 @@ UNIT_SAME_TYPE_MIN_DIST = 12  # 同兵种内部去重（同一图标的多峰）
 # ---------------------------------------------------------------- 各模板阈值
 HQ_THRESHOLD = 0.7
 HQ_MIN_DIST = 200
-GUARD_THRESHOLD = 0.9
-GUARD_MIN_DIST = 50
-BE_GUARD_THRESHOLD = 0.9
-BE_GUARD_MIN_DIST = 50
+GUARD_THRESHOLD = 0.85
+GUARD_MIN_DIST = 30
+BE_GUARD_THRESHOLD = 0.85
+BE_GUARD_MIN_DIST = 30
 VETERAN_THRESHOLD = 0.9
 VETERAN_MIN_DIST = 50
+
+# "总部被守护"标记的多个变体（be_guard.png / be_guard_2.png 形状只差 1px）。
+# 与 UNIT_TYPES、K_VARIANTS 同一套模式：全部都匹配，再按距离合并去重，
+# 避免同一处标记被算两次。
+BE_GUARD_VARIANTS = [
+    (be_guard_image_path, BE_GUARD_THRESHOLD),
+    (be_guard2_image_path, BE_GUARD_THRESHOLD),
+]
 
 # 手牌：找 K 字形，再取它左侧的底色判断这张牌付不付得起。
 # k.png 与 k_2.png 是同一个标记的两种字形，两张都要比，但同一张牌只算一次。
@@ -85,15 +94,17 @@ K_LEFT_X_TO = -2                # 采样线：相对 K 左边框向右的终点�
 # ---------------------------------------------------------------- 可行动判定
 # KARDS 里费用徽章是橙色高亮 = 本回合没行动过且付得起行动费。
 # 基准点从原来的"卡底边细条"换成"兵种图标的左上角"，采样线为
-# 横向 SCAN_WIDTH、纵向 1 像素 —— 还是一条线，不是一个面。
-# ★ 这两个偏移换了基准点，必须重新实测校准（配合 osd_tester --actionable）。
-AVAILABLE_BGR = (69, 167, 222)      # 能行动时的橙色（BGR）
+# 横向 SCAN_WIDTH、纵向 SCAN_LINE_H 像素
+AVAILABLE_BGR = (45, 144, 212)      # 能行动时的橙色（BGR）
 AVAILABLE_SIMILARITY = 0.9          # 颜色相似度门槛（1 = 完全一致）
 AVAILABLE_MIN_PIXELS = 2            # 采样线上至少命中这么多像素
 SCAN_OFFSET_Y = 105                 # 兵种图标顶边 向上 到费用徽章那条线的距离
-SCAN_OFFSET_X = -37                   # 兵种图标左边 向右 的偏移
+SCAN_OFFSET_X = -38                   # 兵种图标左边 向右 的偏移
 SCAN_WIDTH = 10                     # 采样线长度
 SCAN_LINE_H = 1                     # 采样线高度
+
+#是否忽略特定兵种
+IGNORE_TYPE_ADVANCE_FRONTLINE = ["artillery", "bomber", "fighter"]  #这些兵种不上前线
 
 # ---------------------------------------------------------------- 拖拽落点
 # 手牌：从 K 字形处抓起，向上拖出牌区
@@ -101,7 +112,7 @@ HAND_DRAG_DX = -30
 HAND_DRAG_DY = -120
 HAND_X_OFFSET_A = 150               # 偶数次成功后的横向偏移增量
 HAND_X_OFFSET_B = -180              # 奇数次
-MAX_HAND_DRAWS = 8                  # 一回合最多出几张手牌
+MAX_HAND_DRAWS = 2                  # 一回合最多出几张手牌
 
 # 支援阵线 -> 前线：落点相对 setting 图标
 SUPPORT_LINE_Y_MIN_OFFSET = 500     # 支援阵线 y 带（相对 setting_y）

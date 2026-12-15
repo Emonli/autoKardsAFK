@@ -39,6 +39,20 @@ def esc_pressed():
     return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
 
 
+def mouse_buttons():
+    """当前鼠标左右键是否按下（物理状态，不需要窗口焦点）。
+
+    返回 (left, right)。叠加层是鼠标穿透的，这里只读取按键状态，
+    不会拦截点击 —— 点击仍会传给下面的游戏窗口。
+    """
+    if os.name != "nt":
+        return False, False
+    user32 = ctypes.windll.user32
+    left = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
+    right = bool(user32.GetAsyncKeyState(0x02) & 0x8000)
+    return left, right
+
+
 def label_color(label):
     """按标签内容固定选色，同一模板每次颜色一致"""
     if not label:
@@ -182,7 +196,7 @@ class OSDOverlay:
         c = self.canvas
         lines = text.split("\n")
         box_w = max(len(line) for line in lines) * 12 + 20
-        box_h = len(lines) * 22 + 12
+        box_h = len(lines) * 24 + 12
         x, y = self._off(*origin)
         c.create_rectangle(x, y, x + box_w, y + box_h,
                            fill="#000000", outline=color, width=1)

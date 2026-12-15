@@ -191,7 +191,7 @@ def scan_available(screenshot, x, y, w, h,
 
 
 def find_actionable_units(screenshot=None, y_band=None):
-    """All board units plus availability.
+    """All board units plus available or not.
 
     Item: {type, x, y, w, h, available, count, points, scan_line,
            anchor, grab}
@@ -214,15 +214,15 @@ def find_actionable_units(screenshot=None, y_band=None):
         grab = (x + config.UNIT_GRAB_X_OFFSET, y + config.UNIT_GRAB_Y_OFFSET)
         unit.update({
             "available": available, "count": count, "points": points,
-            "scan_line": scan, "anchor": (x, y), "grab": grab,
+            "scan_line": scan, "anchor": (x, y), "grab": grab, "type": unit["type"],
         })
         results.append(unit)
     return results
 
 
-def find_movable_units(screenshot=None, y_band=None):
+def available_units_filter(screenshot=None, y_band=None, ignore_type=None):
     """Only units that can still act this turn."""
-    return [u for u in find_actionable_units(screenshot, y_band) if u["available"]]
+    return [u for u in find_actionable_units(screenshot, y_band) if u["available"] and u["type"] not in ignore_type]
 
 
 # ---------------------------------------------------------------- 手牌
@@ -318,6 +318,37 @@ def find_hqs(screenshot=None):
         key=lambda p: p[1])
 
 
+def find_be_guards(screenshot=None):
+    """所有"总部被守护"标记，跨变体合并去重。
+
+    be_guard.png 与 be_guard_2.png 是同一标记的两种形状；
+    同一处标记只应返回一次，否则会重复触发"被守护"判定。
+    """
+    if screenshot is None:
+        screenshot = _frame()
+    img_gray = cv2.cvtColor(screenshot, cv2.COLOR_BGR2GRAY)
+    candidates = []
+    for path, threshold in config.BE_GUARD_VARIANTS:
+        template = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+        if template is None:
+            print(f"[warn] cannot read template: {path}")
+            continue
+        for x, y, _w, _h, score in find_all_matches(
+                img_gray, template, threshold, config.UNIT_SAME_TYPE_MIN_DIST):
+            candidates.append((score, x, y))
+
+    candidates.sort(key=lambda c: -c[0])
+    marks = []
+    for score, x, y in candidates:
+        if any(max(abs(x - mx), abs(y - my)) <= config.BE_GUARD_MIN_DIST
+               for mx, my in marks):
+            continue
+        marks.append((x, y))
+    for mx, my in marks:
+        osd_box(mx, my, 23, 25, "be_guard")
+    return marks
+
+
 def find_enemy_hq(screenshot=None):
     """敌方总部坐标；找不到（不足两个总部）返回 None。"""
     hqs = find_hqs(screenshot)
@@ -346,9 +377,7 @@ def find_attack_target(screenshot=None):
         "hq": (enemy_hq[0], enemy_hq[1]),
     }
     # 敌方总部被守护时，先打最近的那个守护单位
-    be_guards = find_all_template_positions(
-        config.be_guard_image_path, config.BE_GUARD_THRESHOLD,
-        config.BE_GUARD_MIN_DIST, screenshot)
+    be_guards = find_be_guards(screenshot)
     hq_x, hq_y = enemy_hq
     guarded = any(hq_x < gx < hq_x + config.BE_GUARD_WINDOW_X_AFTER and gy < hq_y
                   for gx, gy in be_guards)
@@ -388,4 +417,4 @@ def find_attackers(screenshot=None):
     enemy_hq = find_enemy_hq(screenshot)
     if enemy_hq is None:
         return []
-    return filter_attackers(find_movable_units(screenshot), enemy_hq)
+    return filter_attackers(available_units_filter(screenshot), enemy_hq)
